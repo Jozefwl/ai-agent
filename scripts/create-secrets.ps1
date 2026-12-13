@@ -15,10 +15,18 @@ function Confirm-Namespace([string]$Ns) {
     kubectl create namespace $Ns --dry-run=client -o yaml | kubectl apply -f - | Out-Null
 }
 
+function Test-Secret([string]$Ns, [string]$Name) {
+    # Windows PowerShell 5.1 turns a native command's stderr into a terminating error
+    # when ErrorActionPreference is Stop, even if redirected. "NotFound" is expected here.
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { kubectl -n $Ns get secret $Name *> $null } finally { $ErrorActionPreference = $prev }
+    return ($LASTEXITCODE -eq 0)
+}
+
 function Confirm-Secret([string]$Ns, [string]$Name, [string]$Key) {
     Confirm-Namespace $Ns
-    kubectl -n $Ns get secret $Name 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) {
+    if (Test-Secret $Ns $Name) {
         Write-Host "kept     $Ns/$Name (already exists)"
     } else {
         kubectl -n $Ns create secret generic $Name "--from-literal=$Key=$(New-RandomHex)" | Out-Null

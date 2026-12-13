@@ -43,6 +43,7 @@ kubectl -n llm delete deploy/litellm svc/litellm cm/litellm-config cm/searxng-en
 
 # 1. secrets (random, never stored in git; see SECRETS.md)
 bash scripts/create-secrets.sh          # or: powershell -File scripts\create-secrets.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\create-secrets.ps1  # if running scripts is not allowed
 
 # 2. preview, then apply everything
 kubectl kustomize . | less
