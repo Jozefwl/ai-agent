@@ -42,7 +42,8 @@ def test_manifest_job_limits():
     spec = _manifest()["spec"]
     assert spec["backoffLimit"] == 0
     assert spec["activeDeadlineSeconds"] == 300
-    assert spec["ttlSecondsAfterFinished"] == 120
+    # finished Jobs are kept (newest 3 ok + 3 failed) and pruned by the tool, not by a TTL
+    assert "ttlSecondsAfterFinished" not in spec
 
 
 def test_manifest_pod_locked_down():
@@ -155,6 +156,9 @@ class FakeK8s:
     async def delete_job(self, ns, name):
         self.deleted.append((ns, name))
 
+    async def list_jobs(self, ns):
+        return list(getattr(self, "existing", []))
+
 
 class FakeClock:
     def __init__(self):
@@ -183,12 +187,12 @@ def make_tools(states, log=""):
     return t
 
 
-async def test_run_job_success_deletes_job():
+async def test_run_job_success_keeps_job():
     t = make_tools(["running", "succeeded"], log="hello\n")
     outcome = await t._run_job("chat1", {"MODE": "python", "CODE": "x"}, None)
     assert outcome == st.JobOutcome(0, "hello\n", False)
     assert len(t._k8s.created) == 1
-    assert len(t._k8s.deleted) == 1
+    assert t._k8s.deleted == []
     assert t._k8s.created[0][0] == "ai-sandbox"
 
 
@@ -199,7 +203,7 @@ async def test_run_job_failed_exit_1():
     assert outcome.timed_out is False
 
 
-async def test_run_job_timeout_deletes_job():
+async def test_run_job_timeout_deletes_stuck_job():
     t = make_tools(["running"], log="partial\n")
     outcome = await t._run_job("chat1", {"MODE": "python", "CODE": "x"}, None)
     assert outcome.timed_out is True
@@ -207,11 +211,12 @@ async def test_run_job_timeout_deletes_job():
     assert len(t._k8s.deleted) == 1
 
 
-async def test_run_job_deadline_state_is_timeout():
+async def test_run_job_deadline_state_is_timeout_and_kept():
+    # Kubernetes already stopped it; it stays as one of the kept failed Jobs
     t = make_tools(["running", "deadline"], log="")
     outcome = await t._run_job("chat1", {"MODE": "python", "CODE": "x"}, None)
     assert outcome.timed_out is True
-    assert len(t._k8s.deleted) == 1
+    assert t._k8s.deleted == []
 
 
 async def test_run_python_rejects_huge_code():
@@ -303,3 +308,52 @@ async def test_k8s_error_is_reported_and_job_deleted():
     assert "sandbox error" in out.lower()
     assert "connection refused" in out
     assert len(t._k8s.deleted) == 1
+
+
+# ---------- job history: keep the newest 3 succeeded + 3 failed ----------
+
+def _job(name, state, minute):
+    return {"name": name, "state": state, "created": f"2026-12-13T10:{minute:02d}:00Z"}
+
+
+def test_jobs_to_prune_keeps_newest_three_of_each():
+    jobs = [_job(f"ok{i}", "succeeded", i) for i in range(5)] + \
+           [_job(f"bad{i}", "failed", 10 + i) for i in range(4)] + \
+           [_job("slow", "deadline", 30)]
+    pruned = st.jobs_to_prune(jobs, keep_succeeded=3, keep_failed=3)
+    # deadline counts as failed: the newest failed are slow, bad3, bad2
+    assert sorted(pruned) == ["bad0", "bad1", "ok0", "ok1"]
+
+
+def test_jobs_to_prune_never_touches_running():
+    jobs = [_job(f"run{i}", "running", i) for i in range(10)]
+    assert st.jobs_to_prune(jobs, keep_succeeded=3, keep_failed=3) == []
+
+
+def test_jobs_to_prune_under_limit():
+    jobs = [_job("ok", "succeeded", 1), _job("bad", "failed", 2)]
+    assert st.jobs_to_prune(jobs, keep_succeeded=3, keep_failed=3) == []
+
+
+async def test_run_prunes_old_jobs_after_finishing():
+    t = make_tools(["succeeded"], log="ok\n")
+    t._k8s.existing = [_job(f"ok{i}", "succeeded", i) for i in range(4)]
+    await t.run_python("print(1)", __chat_id__="c")
+    assert [n for _, n in t._k8s.deleted] == ["ok0"]
+
+
+async def test_prune_failure_does_not_break_the_result():
+    t = make_tools(["succeeded"], log="fine\n")
+
+    async def broken(ns):
+        raise RuntimeError("forbidden")
+
+    t._k8s.list_jobs = broken
+    out = await t.run_python("print(1)", __chat_id__="c")
+    assert out.startswith("exit code: 0")
+
+
+def test_history_valves_default_to_three():
+    v = st.Tools.Valves()
+    assert v.keep_succeeded_jobs == 3
+    assert v.keep_failed_jobs == 3

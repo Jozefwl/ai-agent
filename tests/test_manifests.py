@@ -213,7 +213,7 @@ def test_open_webui_rbac_is_narrow():
     assert role["metadata"]["namespace"] == "ai-sandbox"
     rules = {(tuple(r["apiGroups"]), tuple(r["resources"])): sorted(r["verbs"]) for r in role["rules"]}
     assert rules == {
-        (("batch",), ("jobs",)): ["create", "delete", "get"],
+        (("batch",), ("jobs",)): ["create", "delete", "get", "list"],
         (("",), ("pods",)): ["get", "list"],
         (("",), ("pods/log",)): ["get"],
     }
@@ -252,7 +252,8 @@ def test_sandbox_quota():
     assert q["metadata"]["namespace"] == "ai-sandbox"
     assert q["spec"]["hard"] == {
         "pods": "3",
-        "count/jobs.batch": "5",
+        # 3 kept ok + 3 kept failed + running + pylibs-install + headroom
+        "count/jobs.batch": "10",
         "requests.cpu": "1",
         "requests.memory": "1Gi",
         "limits.cpu": "4",

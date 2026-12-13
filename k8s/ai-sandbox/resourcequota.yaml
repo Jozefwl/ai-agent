@@ -8,7 +8,8 @@ metadata:
 spec:
   hard:
     pods: "3"
-    count/jobs.batch: "5"
+    # 3 kept succeeded + 3 kept failed + 1 running + pylibs-install, with headroom
+    count/jobs.batch: "10"
     requests.cpu: "1"
     requests.memory: 1Gi
     limits.cpu: "4"

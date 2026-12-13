@@ -13,7 +13,8 @@ metadata:
 rules:
   - apiGroups: ["batch"]
     resources: ["jobs"]
-    verbs: ["create", "get", "delete"]
+    # list: to keep only the newest 3 succeeded + 3 failed sandbox Jobs
+    verbs: ["create", "get", "list", "delete"]
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]

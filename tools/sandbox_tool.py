@@ -91,6 +91,28 @@ def parse_sandbox_log(log: str) -> tuple[str, list[SandboxFile]]:
     return "\n".join(text_lines).strip(), files
 
 
+def jobs_to_prune(jobs: list, keep_succeeded: int, keep_failed: int) -> list:
+    """Names of finished sandbox Jobs beyond the newest `keep_*` of each kind.
+    A deadline-exceeded Job counts as failed; running Jobs are never pruned."""
+    def newest_first(state_set):
+        picked = [j for j in jobs if j["state"] in state_set]
+        return sorted(picked, key=lambda j: j["created"], reverse=True)
+
+    return [j["name"] for j in newest_first({"succeeded"})[keep_succeeded:]] + \
+           [j["name"] for j in newest_first({"failed", "deadline"})[keep_failed:]]
+
+
+def job_state(job: dict) -> str:
+    for cond in (job.get("status") or {}).get("conditions") or []:
+        if cond.get("status") != "True":
+            continue
+        if cond.get("type") == "Complete":
+            return "succeeded"
+        if cond.get("type") == "Failed":
+            return "deadline" if cond.get("reason") == "DeadlineExceeded" else "failed"
+    return "running"
+
+
 def build_job_manifest(job_name: str, chat_id: str, env: dict[str, str], v: "Tools.Valves") -> dict:
     base_env = {"PYTHONPATH": "/pylibs", "HOME": "/tmp", "MPLCONFIGDIR": "/tmp", "PYTHONUNBUFFERED": "1",
                 "WORKSPACE_SUBDIR": f"chats/{chat_id}"}
@@ -106,7 +128,6 @@ def build_job_manifest(job_name: str, chat_id: str, env: dict[str, str], v: "Too
         "spec": {
             "backoffLimit": 0,
             "activeDeadlineSeconds": v.deadline_seconds,
-            "ttlSecondsAfterFinished": 120,
             "template": {
                 "metadata": {"labels": {"app.kubernetes.io/name": "sandbox"}},
                 "spec": {
@@ -182,15 +203,14 @@ class K8sClient:
         await self._request("POST", f"/apis/batch/v1/namespaces/{ns}/jobs", json=manifest)
 
     async def job_state(self, ns: str, name: str) -> str:
-        job = await self._request("GET", f"/apis/batch/v1/namespaces/{ns}/jobs/{name}")
-        for cond in (job.get("status") or {}).get("conditions") or []:
-            if cond.get("status") != "True":
-                continue
-            if cond.get("type") == "Complete":
-                return "succeeded"
-            if cond.get("type") == "Failed":
-                return "deadline" if cond.get("reason") == "DeadlineExceeded" else "failed"
-        return "running"
+        return job_state(await self._request("GET", f"/apis/batch/v1/namespaces/{ns}/jobs/{name}"))
+
+    async def list_jobs(self, ns: str) -> list:
+        data = await self._request("GET", f"/apis/batch/v1/namespaces/{ns}/jobs",
+                                   params={"labelSelector": "app.kubernetes.io/name=sandbox"})
+        return [{"name": j["metadata"]["name"], "state": job_state(j),
+                 "created": j["metadata"].get("creationTimestamp", "")}
+                for j in (data or {}).get("items") or []]
 
     async def job_logs(self, ns: str, name: str) -> str:
         pods = await self._request("GET", f"/api/v1/namespaces/{ns}/pods", params={"labelSelector": f"job-name={name}"})
@@ -221,6 +241,8 @@ class Tools:
         max_output_chars: int = Field(3000, description="Max output text returned to the model")
         max_runs_per_chat: int = Field(20, description="Sandbox runs allowed per chat")
         owui_base_url: str = Field("http://localhost:8080", description="Open WebUI URL as seen from its own pod")
+        keep_succeeded_jobs: int = Field(3, description="Finished sandbox Jobs kept for inspection (succeeded)")
+        keep_failed_jobs: int = Field(3, description="Finished sandbox Jobs kept for inspection (failed or timed out)")
 
     def __init__(self):
         self.valves = self.Valves()
@@ -275,6 +297,7 @@ class Tools:
         except Exception as e:
             await self._status(emitter, "Sandbox failed", done=True)
             return f"Sandbox error: {e}"
+        await self._prune_history()
         text, files = parse_sandbox_log(outcome.log)
         file_lines = await self._deliver(files, request, message_id, emitter)
         return self._format(outcome, text, file_lines)
@@ -285,6 +308,9 @@ class Tools:
         v = self.valves
         name = make_job_name(chat_id)
         await self._status(emitter, "Starting sandbox…")
+        # Finished Jobs stay for `kubectl logs` (pruned to the newest few in _prune_history).
+        # A Job is deleted here only when it is stuck or something went wrong mid-run.
+        keep = False
         try:
             await self._k8s.create_job(v.namespace, build_job_manifest(name, chat_id, env, v))
             give_up_at = self._clock() + v.deadline_seconds + 30
@@ -295,17 +321,28 @@ class Tools:
                     break
                 await self._sleep(2)
             log = await self._k8s.job_logs(v.namespace, name)
+            keep = state != "running"
         finally:
-            try:
-                await self._k8s.delete_job(v.namespace, name)
-            except Exception:
-                pass  # ttlSecondsAfterFinished cleans up anyway
+            if not keep:
+                try:
+                    await self._k8s.delete_job(v.namespace, name)
+                except Exception:
+                    pass
         await self._status(emitter, "Sandbox finished", done=True)
         if state == "succeeded":
             return JobOutcome(0, log, False)
         if state == "failed":
             return JobOutcome(1, log, False)
         return JobOutcome(None, log, True)
+
+    async def _prune_history(self) -> None:
+        v = self.valves
+        try:
+            jobs = await self._k8s.list_jobs(v.namespace)
+            for name in jobs_to_prune(jobs, v.keep_succeeded_jobs, v.keep_failed_jobs):
+                await self._k8s.delete_job(v.namespace, name)
+        except Exception:
+            pass  # history cleanup must never break a tool call
 
     async def _deliver(self, files: list[SandboxFile], request: Any, message_id: Optional[str],
                        emitter: Emitter) -> list[str]:

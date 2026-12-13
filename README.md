@@ -10,7 +10,7 @@ Everything runs on your own nodes. Nothing is reachable from outside the cluster
           ┌───────────────────┼──────────────────────────────┐
           ▼                   ▼                              ▼
    Ollama (ns llm,     SearXNG (ns llm,        Sandbox Jobs (ns ai-sandbox, power: medium)
-   power: high, GPU)   power: medium)          one Job per tool call, deleted afterwards,
+   power: high, GPU)   power: medium)          one Job per tool call, newest 3 ok + 3 failed kept,
    Qwen3.5 4B, 16k ctx  search_web/fetch_url    internet only, no LAN/cluster access
 ```
 
@@ -175,10 +175,10 @@ Traefik's certificate is self-signed, so each browser warns once. From here on t
 | # | Prompt to Research Agent | Expected |
 |---|---|---|
 | 1 | Find the current population of Vienna and give me one sentence with the source. | at least 1 search, a URL cited |
-| 2 | Use Python to compute compound interest on 1000 € at 3.5 % for 10 years and show the table. | one `run_python`, final value 1410.60 €, `kubectl -n ai-sandbox get jobs` empty within 2 min |
+| 2 | Use Python to compute compound interest on 1000 € at 3.5 % for 10 years and show the table. | one `run_python`, final value 1410.60 €, the Job shows as Complete in `kubectl -n ai-sandbox get jobs` |
 | 3 | Research how heat pumps work and their pros and cons for a family house; read at least 3 sources and write a 2-page Word document with a sources section. | finishes without timeout, `.docx` attached, opens in Word with headings and Sources |
 | 4 | Make that a PDF called `../Heat Pumps!` | `Heat-Pumps.pdf` attached |
-| 5 | (wait 6 minutes) | `ollama ps` empty, no Jobs in `ai-sandbox` |
+| 5 | (wait 6 minutes) | `ollama ps` empty, no running pods in `ai-sandbox` (finished Jobs stay, at most 3 + 3) |
 
 Check 3 is the one the older setup failed. Note how long it took and how many tool calls it made. If the agent loses the thread, note the round where it happened and the prompt size from the Ollama log.
 
@@ -217,6 +217,7 @@ The Ingress from `scripts/expose.sh` only serves HTTPS, so use `https://<host>`.
 | Open the chat | `kubectl -n ai port-forward svc/open-webui 8080:8080`, or `https://<your host>` after `scripts/expose.sh` |
 | Is the model loaded / on GPU? | `kubectl -n llm exec deploy/ollama -- ollama ps` |
 | Running sandboxes | `kubectl -n ai-sandbox get jobs,pods` |
+| Recent sandbox runs | the newest 3 succeeded and 3 failed Jobs are kept: `kubectl -n ai-sandbox get jobs`, then `kubectl -n ai-sandbox logs job/<name>` |
 | Tool errors | `kubectl -n ai logs deploy/open-webui \| grep -i sandbox` |
 | Reinstall sandbox libraries | `kubectl -n ai-sandbox delete job pylibs-install && kubectl apply -k .` |
 | Clear old chat workspaces | `kubectl -n ai-sandbox run clean --rm -it --restart=Never --image=busybox:1.37 --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":1000,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"clean","image":"busybox:1.37","command":["sh","-c","rm -rf /w/chats/*"],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},"volumeMounts":[{"name":"w","mountPath":"/w"}]}],"volumes":[{"name":"w","persistentVolumeClaim":{"claimName":"sandbox-workspace"}}]}}'` |
