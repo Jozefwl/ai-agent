@@ -8,6 +8,7 @@ resources:
   - ollama-modelfile.yaml
   - ollama-deployment.yaml
   - ollama-service.yaml
+  - ollama-model-setup-job.yaml
   - searxng-settings-configmap.yaml
   - searxng-deployment.yaml
   - searxng-service.yaml

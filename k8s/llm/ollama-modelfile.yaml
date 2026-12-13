@@ -8,7 +8,7 @@ metadata:
     app.kubernetes.io/component: config
 data:
   # Alias used by Open WebUI. Create/refresh it after pulling the base model:
-  #   kubectl -n llm exec deploy/ollama -- ollama create agent -f /modelfile/Modelfile
+  #   kubectl -n llm exec deploy/ollama -- ollama create qwen-research -f /modelfile/Modelfile
   #
   # Sized for a 4 GB GPU: text-only Q4_K_M (~2.7 GB) leaves room for the KV cache
   # (q8_0, flash attention). Fallback if tool calls fail: FROM qwen3.5:4b (3.4 GB).

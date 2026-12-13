@@ -1,0 +1,52 @@
+# Pulls the model named on the Modelfile's FROM line and builds the `qwen-research` alias.
+# Runs once after `kubectl apply -k .`; pulling is safe to repeat (already-present layers are skipped).
+#   Progress:              kubectl -n llm logs -f job/ollama-model-setup
+#   After a Modelfile edit: kubectl -n llm delete job ollama-model-setup && kubectl apply -k .
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ollama-model-setup
+  namespace: llm
+  labels:
+    app.kubernetes.io/name: ollama-model-setup
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ollama-model-setup
+    spec:
+      restartPolicy: Never
+      # Same node as Ollama so the (large) ollama image is already there. Client only, no GPU.
+      nodeSelector:
+        power: high
+      containers:
+        - name: setup
+          image: ollama/ollama:0.33.3
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -e
+              until ollama list >/dev/null 2>&1; do echo "waiting for the Ollama server..."; sleep 5; done
+              base=$(awk '/^FROM /{print $2; exit}' /modelfile/Modelfile)
+              echo "pulling $base"
+              ollama pull "$base"
+              ollama create qwen-research -f /modelfile/Modelfile
+              ollama list
+          env:
+            - name: OLLAMA_HOST
+              value: "http://ollama.llm.svc.cluster.local:11434"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: modelfile
+              mountPath: /modelfile
+              readOnly: true
+      volumes:
+        - name: modelfile
+          configMap:
+            name: ollama-modelfile

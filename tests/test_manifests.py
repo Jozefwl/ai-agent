@@ -90,6 +90,8 @@ def test_node_placement():
         if d["kind"] in ("Deployment", "Job"):
             placement[d["metadata"]["name"]] = pod_spec(d).get("nodeSelector")
     assert placement.pop("ollama") == {"power": "high"}
+    # client-only Job; runs next to Ollama to reuse the already-pulled image
+    assert placement.pop("ollama-model-setup") == {"power": "high"}
     assert placement, "expected more workloads"
     for name, sel in placement.items():
         assert sel == {"power": "medium"}, name
@@ -238,7 +240,11 @@ def test_llm_only_reachable_from_ai_namespace():
     spec = np["spec"]
     assert spec["podSelector"] == {}
     assert spec["policyTypes"] == ["Ingress"]  # Ollama must still reach the internet to pull models
-    assert spec["ingress"] == [{"from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ai"}}}]}]
+    assert spec["ingress"] == [{"from": [
+        {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ai"}}},
+        # the model-setup Job in llm itself
+        {"podSelector": {"matchLabels": {"app.kubernetes.io/name": "ollama-model-setup"}}},
+    ]}]
 
 
 def test_sandbox_quota():
@@ -396,3 +402,63 @@ def test_repo_itself_has_no_ingress():
     # LAN exposure is opt-in via the script; `kubectl apply -k .` alone never exposes anything.
     for f, d in ALL:
         assert d["kind"] != "Ingress", f.name
+
+
+# ---------- model setup Job ----------
+
+def test_model_setup_job():
+    job = find("Job", "ollama-model-setup")
+    assert job["metadata"]["namespace"] == "llm"
+    pod = pod_spec(job)
+    assert job["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/name"] == "ollama-model-setup"
+    c = pod["containers"][0]
+    # same image as the server: already on the node, and the CLI matches the server version
+    assert c["image"] == pod_spec(find("Deployment", "ollama"))["containers"][0]["image"]
+    assert env_of(c)["OLLAMA_HOST"] == "http://ollama.llm.svc.cluster.local:11434"
+    assert "resources" in c and "nvidia.com/gpu" not in c["resources"].get("limits", {})
+    script = " ".join(c.get("command", []) + c.get("args", []))
+    # pulls whatever FROM the Modelfile names (single source of truth), then builds the alias
+    assert "/modelfile/Modelfile" in script
+    assert "ollama pull" in script
+    assert "ollama create qwen-research -f /modelfile/Modelfile" in script
+    mounts = {m["mountPath"]: m for m in c["volumeMounts"]}
+    assert mounts["/modelfile"]["readOnly"] is True
+    vols = {v["name"]: v for v in pod["volumes"]}
+    assert vols[mounts["/modelfile"]["name"]]["configMap"]["name"] == "ollama-modelfile"
+    assert pod["restartPolicy"] in ("Never", "OnFailure")
+
+
+def test_model_setup_script_reads_from_line(tmp_path):
+    """Run the Job's shell script with a fake `ollama` CLI."""
+    import os
+    import subprocess
+
+    job = find("Job", "ollama-model-setup")
+    c = pod_spec(job)["containers"][0]
+    assert c["command"][:2] == ["sh", "-c"]
+    script = c["args"][0] if c.get("args") else c["command"][2]
+    modelfile = tmp_path / "Modelfile"
+    modelfile.write_text(find("ConfigMap", "ollama-modelfile")["data"]["Modelfile"])
+    script = script.replace("/modelfile/Modelfile", str(modelfile))
+    calls = tmp_path / "calls"
+    fake = tmp_path / "ollama"
+    fake.write_text(f"#!/bin/sh\necho \"$*\" >> {calls}\n")
+    fake.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    out = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    lines = calls.read_text().splitlines()
+    assert "pull hf.co/unsloth/Qwen3.5-4B-GGUF:Q4_K_M" in lines
+    assert f"create qwen-research -f {modelfile}" in lines
+    assert lines.index("pull hf.co/unsloth/Qwen3.5-4B-GGUF:Q4_K_M") < lines.index(f"create qwen-research -f {modelfile}")
+
+
+def test_model_alias_does_not_look_like_an_open_webui_agent():
+    # Open WebUI rejects model ids starting with "agent" ("Invalid agent model").
+    import re
+    job = find("Job", "ollama-model-setup")
+    script = pod_spec(job)["containers"][0]["args"][0]
+    alias = re.search(r"ollama create (\S+) -f", script).group(1)
+    assert not alias.startswith("agent")
+    smoke = (ROOT / "scripts" / "smoke-tool-call.sh").read_text()
+    assert f"MODEL=${{1:-{alias}}}" in smoke

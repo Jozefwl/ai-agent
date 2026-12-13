@@ -1,8 +1,8 @@
 # ai-agent
 
-A self-hosted research agent for a small Kubernetes (k3s) cluster. You give it a task in a chat page: "research X and write it up as a Word document". It searches the web, reads pages, runs Python in a throwaway sandbox, and attaches the finished `.docx`, `.pdf` or `.md` file to the chat.
+A research agent that runs on a small k3s cluster. You ask it in a chat page to "research X and write it up as a Word document". It searches the web, reads the pages, runs Python in a throwaway sandbox and attaches the finished `.docx`, `.pdf` or `.md` to the chat.
 
-Everything runs on your own nodes. Nothing is exposed outside the cluster.
+Everything runs on your own nodes. Nothing is reachable from outside the cluster unless you run `scripts/expose.sh`.
 
 ```
  browser ──port-forward──▶ Open WebUI (ns ai, power: medium)
@@ -16,41 +16,41 @@ Everything runs on your own nodes. Nothing is exposed outside the cluster.
 
 | Piece | Where | Why |
 |---|---|---|
-| Ollama + model alias `agent` | `k8s/llm` | Model on the GPU node; unloads from the GPU after 5 idle minutes |
+| Ollama + model alias `qwen-research` | `k8s/llm` | Model on the GPU node; unloads from the GPU after 5 idle minutes |
 | SearXNG | `k8s/llm` | Private metasearch for `search_web` |
 | Open WebUI | `k8s/ai` | Chat page, agent loop, built-in web search and page reading; egress locked to DNS, `llm` and the public internet |
-| Sandbox tool | `tools/sandbox_tool.py` | `run_python` and `create_document`. Pasted into Open WebUI as a tool |
-| Sandbox runner | `tools/sandbox_runner.py` | Runs inside each Job. Mounted from ConfigMap `sandbox-helpers` |
+| Sandbox tool | `tools/sandbox_tool.py` | `run_python` and `create_document`, pasted into Open WebUI as a tool |
+| Sandbox runner | `tools/sandbox_runner.py` | Runs inside each Job, mounted from ConfigMap `sandbox-helpers` |
 | Sandbox namespace | `k8s/ai-sandbox` | Pod Security `restricted`, internet-only egress, resource quota, Python libraries volume |
 
 ## Requirements
 
-- A Kubernetes cluster (built for k3s) with:
+- A k3s cluster with:
   - a node labelled `power=high` that has an NVIDIA GPU (4 GB is enough) and the NVIDIA device plugin, so pods can request `nvidia.com/gpu`
-  - a node labelled `power=medium` for everything else (about 2–3 GB RAM free)
-  - the `local-path` StorageClass (default on k3s)
-  - NetworkPolicy enforcement (default on k3s) and CoreDNS labelled `k8s-app=kube-dns`
+  - a node labelled `power=medium` with about 2–3 GB RAM free, for everything else
+  - the `local-path` StorageClass and NetworkPolicy enforcement, both k3s defaults
+  - CoreDNS labelled `k8s-app=kube-dns`
 - `kubectl` pointed at the cluster.
-- For the tests and the sandbox smoke script: Python 3.10+ and `pip install -r requirements-dev.txt`.
+- Python 3.10+ and `pip install -r requirements-dev.txt`, for the tests and the sandbox smoke script.
 
-Nodes labelled `power=low` are not used.
+Nodes labelled `power=low` are left alone.
 
 ## Deploy
 
 ```bash
-# 0. (only if migrating from an older llm-api install) remove its LiteLLM pieces
+# 0. only when migrating from an older llm-api install: remove its LiteLLM pieces
 kubectl -n llm delete deploy/litellm svc/litellm cm/litellm-config cm/searxng-endpoint secret/litellm-master-key --ignore-not-found
 
-# 1. secrets (random, never stored in git; see SECRETS.md)
-bash scripts/create-secrets.sh          # or: powershell -File scripts\create-secrets.ps1
-powershell -ExecutionPolicy Bypass -File .\scripts\create-secrets.ps1  # if running scripts is not allowed
+# 1. secrets: random, never stored in git (see SECRETS.md)
+bash scripts/create-secrets.sh
+powershell -ExecutionPolicy Bypass -File .\scripts\create-secrets.ps1   # same thing on Windows
 
 # 2. preview, then apply everything
 kubectl kustomize . | less
 kubectl apply -k .
 
-# 3. let Open WebUI reach the Kubernetes API through its network lock (reads the
-#    API server address from the cluster; re-run if that address ever changes)
+# 3. let Open WebUI reach the Kubernetes API through its network lock.
+#    Reads the API server address from the cluster; re-run if that address changes.
 bash scripts/allow-apiserver.sh         # or: powershell -ExecutionPolicy Bypass -File scripts\allow-apiserver.ps1
 
 # 4. wait for the pods and the one-time library install
@@ -62,28 +62,35 @@ kubectl get pods -A -o wide | grep -E "llm|ai"   # ollama on the power=high node
 
 ### Model
 
+`kubectl apply -k .` also starts the Job `ollama-model-setup`. It downloads whatever the `FROM` line in `k8s/llm/ollama-modelfile.yaml` names (about 2.7 GB) and builds the `qwen-research` alias from it. The alias isn't called `agent` on purpose: Open WebUI reads model names starting with `agent` as its own agents and rejects them with "Invalid agent model".
+
 ```bash
-kubectl -n llm exec deploy/ollama -- ollama pull hf.co/unsloth/Qwen3.5-4B-GGUF:Q4_K_M
-kubectl -n llm exec deploy/ollama -- ollama create agent -f /modelfile/Modelfile
-bash scripts/smoke-tool-call.sh          # must print PASS
+kubectl -n llm logs -f job/ollama-model-setup        # ends with a list that includes qwen-research:latest
+kubectl -n llm exec deploy/ollama -- ollama list      # qwen-research:latest is there
+bash scripts/smoke-tool-call.sh                       # must print PASS
 ```
 
-If it fails twice, change `FROM` in `k8s/llm/ollama-modelfile.yaml` to `qwen3.5:4b`, re-apply, pull that model, run `ollama create` again and rerun the smoke test.
-
-**Measure the context fit:**
+A Job can't be changed once it has run, so after editing the Modelfile (a different `FROM`, a new context size) delete it and apply again:
 
 ```bash
-kubectl -n llm exec deploy/ollama -- ollama run agent --verbose "Write 300 words about rivers."
+kubectl apply -k . && kubectl -n llm delete job ollama-model-setup && kubectl apply -k .
+```
+
+If the smoke test fails twice, switch `FROM` to `qwen3.5:4b`, re-run the Job and test again.
+
+Then measure how much context the GPU can hold:
+
+```bash
+kubectl -n llm exec deploy/ollama -- ollama run qwen-research --verbose "Write 300 words about rivers."
 kubectl -n llm exec deploy/ollama -- ollama ps
 kubectl -n llm logs deploy/ollama | grep -iE "flash|kv_cache|offload"
 ```
 
-- Keep `num_ctx 16384` while generation stays at or above 3 tok/s, even if `ollama ps` shows a CPU/GPU split.
-- Otherwise drop to 12288, then 8192, and run `ollama create` again after each change.
-- If the model won't load with the q8_0 cache, remove `OLLAMA_KV_CACHE_TYPE`.
-- Write the numbers into the comment in `ollama-modelfile.yaml`.
+Keep `num_ctx 16384` as long as generation stays at 3 tok/s or above, even if `ollama ps` shows a CPU/GPU split. Below that, drop to 12288, then 8192, re-running the Job each time. If the model refuses to load with the q8_0 cache, remove `OLLAMA_KV_CACHE_TYPE`. Write what you measured into the comment in `ollama-modelfile.yaml`.
 
-### Sandbox checks
+### Isolation checks
+
+The sandbox first:
 
 ```bash
 bash scripts/smoke-sandbox.sh python "import docx, pandas, typst; print('libs ok')"     # libs ok
@@ -95,12 +102,11 @@ bash scripts/smoke-sandbox.sh python "import requests; requests.get('http://192.
 DEADLINE=20 bash scripts/smoke-sandbox.sh python "while True: pass"                       # state: Failed:DeadlineExceeded
 ```
 
-If the `example.com` check fails, check DNS egress (the CoreDNS label) before going further.
+The three `must fail` lines matter most. If any of them succeeds, NetworkPolicies aren't being enforced (k3s started with `--disable-network-policy`, for example) and the sandbox is not isolated. If `example.com` fails instead, look at DNS egress and the CoreDNS label.
 
-The three `must fail` lines are the important ones. If any of them succeeds, NetworkPolicies are not being enforced (for example, k3s started with `--disable-network-policy`) and the sandbox is not isolated.
+Ollama should only answer Open WebUI's namespace:
 
 ```bash
-# Ollama only answers Open WebUI's namespace:
 kubectl -n ai  exec deploy/open-webui -- python3 -c "import urllib.request as u; print(u.urlopen('http://ollama.llm.svc.cluster.local:11434', timeout=5).read())"   # b'Ollama is running'
 kubectl run probe --rm -i --restart=Never -n default --image=curlimages/curl:8.11.1 -- \
   curl -sS -m 5 http://ollama.llm.svc.cluster.local:11434                                         # must time out
@@ -108,7 +114,7 @@ kubectl -n llm get pods                                                         
 kubectl describe resourcequota -n ai-sandbox sandbox-limits                                          # quota in place
 ```
 
-Open WebUI's own network lock (what a malicious page could make `fetch_url` reach):
+And Open WebUI itself, which is what a malicious page could steer through `fetch_url`:
 
 ```bash
 F='import sys,urllib.request as u; print(u.urlopen(sys.argv[1], timeout=5).status)'
@@ -118,7 +124,7 @@ kubectl -n ai exec deploy/open-webui -- python3 -c "$F" http://searxng.llm.svc.c
 kubectl get networkpolicy -n ai                                                         # open-webui-egress, open-webui-apiserver
 ```
 
-Starting a sandbox from the chat (acceptance check 2) proves the API-server rule works. If that check says `Sandbox error: ... timeout`, re-run `scripts/allow-apiserver.sh`.
+The API-server rule is proven by acceptance check 2 below. If that check comes back with `Sandbox error: ... timeout`, re-run `scripts/allow-apiserver.sh`.
 
 ## Open WebUI setup (once, in the browser)
 
@@ -126,24 +132,22 @@ Starting a sandbox from the chat (acceptance check 2) proves the API-server rule
 kubectl -n ai port-forward svc/open-webui 8080:8080      # then open http://localhost:8080
 ```
 
-1. **Create your account.** The first account becomes admin.
-2. **Close sign-ups.** Set `ENABLE_SIGNUP` to `"false"` in `k8s/ai/open-webui-deployment.yaml`, then run `kubectl apply -k .`.
-3. **Check that the settings were applied.**
-   - Admin → Settings → Web Search shows SearXNG and `http://searxng.llm.svc.cluster.local:8080/search?q=<query>`.
-   - Code Execution shows the interpreter off.
-   - If a setting is missing, that release renamed the env var. Fix the manifest, not the UI, because `ENABLE_PERSISTENT_CONFIG=false` makes the env win on every restart.
-4. **Install the tool.** Go to Workspace → Tools → New, paste all of `tools/sandbox_tool.py` and save. It must save without a load error.
-5. **Create the model.** Go to Workspace → Models → New:
-   - Name **Research Agent**, base model `agent:latest`.
-   - System prompt: the contents of `tools/system_prompt.md`.
-   - Tools: **Sandbox**.
-   - Builtin Tools: only **Web Search** and **Time & Calculation** on. Every other category is off, because each one costs prompt tokens on every message.
-     **Tool Creation and Model Creation must be off.** With them a malicious web page could get the model to install its own Python tool, which would run inside Open WebUI instead of the sandbox.
-   - Advanced Params: Function Calling **Native**, Think **off**. Leave context and sampling empty, because the Modelfile sets them.
-6. **Hide the base model.** In Admin → Settings → Models, hide `agent:latest` so only Research Agent is offered.
-7. **Check the prompt size.** Send "hi", then run `kubectl -n llm logs deploy/ollama --since=2m | grep -iE "prompt|n_tokens|input"`. The prompt should be under about 3000 tokens.
+1. Create your account. The first one becomes admin.
+2. Close sign-ups: set `ENABLE_SIGNUP` to `"false"` in `k8s/ai/open-webui-deployment.yaml` and run `kubectl apply -k .`.
+3. Check that the env settings took. Admin → Settings → Web Search should show SearXNG with `http://searxng.llm.svc.cluster.local:8080/search?q=<query>`, and Code Execution should have the interpreter off. A missing setting means that release renamed the env var. Fix it in the manifest rather than the UI: with `ENABLE_PERSISTENT_CONFIG=false` the env wins on every restart.
+4. Install the tool. In Workspace → Tools → New, paste all of `tools/sandbox_tool.py` and save. It must save without a load error.
+5. Create the model. In Workspace → Models → New:
+   - name it Research Agent, with base model `qwen-research:latest`
+   - system prompt: the contents of `tools/system_prompt.md`
+   - tools: Sandbox
+   - Builtin Tools: only Web Search and Time & Calculation. Every other category costs prompt tokens on every message.
+   - Advanced Params: Function Calling Native, Think off. Leave context and sampling empty; the Modelfile sets them.
 
-Check RBAC:
+   **Tool Creation and Model Creation must stay off.** With either one on, a malicious page could get the model to install its own Python tool, and that code would run inside Open WebUI instead of the sandbox.
+6. Hide the raw models. In Admin → Settings → Models, hide both `hf.co/unsloth/Qwen3.5-4B-GGUF:Q4_K_M` and `qwen-research:latest`. The first runs with Ollama's default 4096-token context and fails on Open WebUI's tool definitions alone; the second works but has no tools or system prompt. Research Agent is the only model you should be able to pick.
+7. Check the prompt size. Send "hi", then run `kubectl -n llm logs deploy/ollama --since=2m | grep -iE "prompt|n_tokens|input"`. It should stay under about 3000 tokens.
+
+Then check what Open WebUI is allowed to do in the cluster:
 
 ```bash
 kubectl auth can-i create jobs -n ai-sandbox --as=system:serviceaccount:ai:open-webui   # yes
@@ -153,24 +157,18 @@ kubectl auth can-i get secrets -n ai-sandbox --as=system:serviceaccount:ai:open-
 
 ## LAN access (optional)
 
-By default nothing is exposed and you use port-forward. To open the chat from other devices on your LAN through k3s's built-in Traefik (HTTPS only):
+Port-forward is the default. To reach the chat from other devices on your LAN, the script below puts it behind k3s's built-in Traefik, HTTPS only:
 
 ```bash
 bash scripts/expose.sh ai.mydomain.local     # or: powershell -ExecutionPolicy Bypass -File scripts\expose.ps1 ai.mydomain.local
 kubectl -n ai delete ingress open-webui      # to remove it again
 ```
 
-The script prints the address to use. Then make the name resolve on each device:
+It prints the address the name has to point at. On Windows, add `<address>  ai.mydomain.local` to `C:\Windows\System32\drivers\etc\hosts` (as administrator); on Linux and macOS the same line goes in `/etc/hosts`. A local DNS entry on your router covers every device at once, phones included.
 
-- **Windows:** add `<address>  ai.mydomain.local` to `C:\Windows\System32\drivers\etc\hosts` (edit as administrator).
-- **Linux/macOS:** add the same line to `/etc/hosts`.
-- **Router DNS:** if your router supports local DNS entries, one entry covers every device, phones included.
+Phones are where `.local` gets awkward. Apple devices and Android resolve `.local` through multicast DNS rather than your router, so there it usually only works from a hosts file. Something like `ai.mydomain.lan` or `ai.home.arpa` in router DNS avoids the problem.
 
-Notes:
-
-- **`.local` names:** Apple devices and Android resolve these through multicast DNS, not your router, so on phones a `.local` name usually only works via a hosts file. A name like `ai.mydomain.lan` or `ai.home.arpa` in router DNS avoids that.
-- **Certificate warning:** Traefik's built-in certificate is self-signed, so each browser warns once.
-- **Who can get in:** the Open WebUI login is now the only gate. Keep sign-ups closed, and never forward port 443 from your router to this.
+Traefik's certificate is self-signed, so each browser warns once. From here on the Open WebUI login is the only thing between your LAN and the agent: keep sign-ups closed, and never forward port 443 from your router to it.
 
 ## Acceptance checks
 
@@ -182,7 +180,35 @@ Notes:
 | 4 | Make that a PDF called `../Heat Pumps!` | `Heat-Pumps.pdf` attached |
 | 5 | (wait 6 minutes) | `ollama ps` empty, no Jobs in `ai-sandbox` |
 
-For check 3, record the wall-clock time and the number of tool calls. If the agent loses the thread, note at which round it happened and the prompt size from the Ollama log.
+Check 3 is the one the older setup failed. Note how long it took and how many tool calls it made. If the agent loses the thread, note the round where it happened and the prompt size from the Ollama log.
+
+## Troubleshooting
+
+### No models in Open WebUI, or "model not selected"
+
+Ollama has no API key, so leave that field empty. Then work down the list:
+
+1. Does Ollama have the model?
+   ```bash
+   kubectl -n llm exec deploy/ollama -- ollama list           # qwen-research:latest should be listed
+   kubectl -n llm get job ollama-model-setup                  # COMPLETIONS 1/1
+   kubectl -n llm logs job/ollama-model-setup                 # errors from the pull, if any
+   ```
+   A failed Job is usually the network or a full disk. Fix that, then delete and re-apply the Job as in "Model".
+2. Can Open WebUI reach Ollama?
+   ```bash
+   kubectl -n ai exec deploy/open-webui -- python3 -c "import urllib.request as u; print(u.urlopen('http://ollama.llm.svc.cluster.local:11434/api/tags', timeout=5).read()[:300])"
+   ```
+   JSON with your models means the connection is fine. A timeout means a network rule is in the way: compare `kubectl get networkpolicy -A` with `k8s/llm/networkpolicy.yaml` and `k8s/ai/networkpolicy.yaml`, and confirm that `kubectl -n llm get pods` shows Ollama ready.
+3. Refresh Open WebUI. Under Admin Panel → Settings → Connections the Ollama URL must be `http://ollama.llm.svc.cluster.local:11434`. Click its refresh icon and reload the page; `qwen-research:latest` should appear. Carry on with steps 4–6 of "Open WebUI setup".
+
+### "request exceeds the available context size (4096 tokens)"
+
+You picked the raw base model. Use Research Agent, and hide the raw models (setup step 6).
+
+### `http://<host>` shows "404 page not found"
+
+The Ingress from `scripts/expose.sh` only serves HTTPS, so use `https://<host>`. The 404 itself comes from Traefik, which tells you the name already resolves.
 
 ## Operating
 
@@ -198,10 +224,11 @@ For check 3, record the wall-clock time and the number of tool calls. If the age
 
 ## Limits
 
-- **Context:** a 4B model with a 16k context fits about 6 tool rounds per task. Long research works best as "read 3 sources, then write".
-- **Sandbox runs:** each run has a 300 s limit and returns at most 3000 characters of output to the model. A chat gets 20 runs (a counter in memory, reset when Open WebUI restarts).
-- **Shared workspace:** sandbox workspaces are per chat folder but share one volume, so chats can see each other's folders. This setup is single-user.
-- **Language:** English prompts work best with a model this size.
+A 4B model with 16k of context manages about six tool rounds per task, so long research goes best as "read 3 sources, then write". English prompts get the best results at this size.
+
+Each sandbox run stops after 300 s and hands back at most 3000 characters of output. A chat gets 20 runs; the counter lives in memory and resets when Open WebUI restarts.
+
+Every chat has its own folder, but the folders share one volume and can see each other. That's fine for one user, which is what this is built for.
 
 ## Development
 

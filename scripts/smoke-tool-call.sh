@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Checks that the `agent` model really makes tool calls (not just chat).
+# Checks that the `qwen-research` model really makes tool calls (not just chat).
 # Usage: bash scripts/smoke-tool-call.sh [model]   -> prints PASS/FAIL, exit 0/1
 set -euo pipefail
-MODEL=${1:-agent}
+MODEL=${1:-qwen-research}
 PORT=${PORT:-11434}
 
 kubectl -n llm port-forward svc/ollama "$PORT:11434" >/dev/null 2>&1 &

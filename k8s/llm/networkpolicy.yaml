@@ -1,4 +1,5 @@
-# Ollama and SearXNG have no login, so only Open WebUI's namespace may connect.
+# Ollama and SearXNG have no login, so only Open WebUI's namespace (and the
+# model-setup Job) may connect.
 # kubectl port-forward and kubelet health probes are not affected.
 # Ingress only: Ollama still needs the internet to pull models.
 apiVersion: networking.k8s.io/v1
@@ -15,3 +16,7 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: ai
+        # the model-setup Job (ollama-model-setup-job.yaml) in this namespace
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ollama-model-setup
