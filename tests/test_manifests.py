@@ -228,3 +228,42 @@ def test_searxng_uses_secret_and_json():
     assert env["SEARXNG_SECRET"]["secretKeyRef"]["name"] == "searxng-secret"
     settings = yaml.safe_load(find("ConfigMap", "searxng-settings")["data"]["settings.yml"])
     assert "json" in settings["search"]["formats"]
+
+
+# ---------- hardening ----------
+
+def test_llm_only_reachable_from_ai_namespace():
+    np = find("NetworkPolicy", "only-from-ai")
+    assert np["metadata"]["namespace"] == "llm"
+    spec = np["spec"]
+    assert spec["podSelector"] == {}
+    assert spec["policyTypes"] == ["Ingress"]  # Ollama must still reach the internet to pull models
+    assert spec["ingress"] == [{"from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ai"}}}]}]
+
+
+def test_sandbox_quota():
+    q = find("ResourceQuota", "sandbox-limits")
+    assert q["metadata"]["namespace"] == "ai-sandbox"
+    assert q["spec"]["hard"] == {
+        "pods": "3",
+        "count/jobs.batch": "5",
+        "requests.cpu": "1",
+        "requests.memory": "1Gi",
+        "limits.cpu": "4",
+        "limits.memory": "2Gi",
+        "persistentvolumeclaims": "2",
+    }
+
+
+def test_sandbox_workloads_fit_quota():
+    # A quota on cpu/memory rejects any pod without requests and limits.
+    import sys
+    sys.path.insert(0, str(ROOT / "tools"))
+    import sandbox_tool
+
+    pods = [pod_spec(find("Job", "pylibs-install"))]
+    pods.append(pod_spec(sandbox_tool.build_job_manifest("sbx-x-000000", "x", {}, sandbox_tool.Tools.Valves())))
+    for pod in pods:
+        for c in pod["containers"]:
+            assert {"cpu", "memory"} <= set(c["resources"]["requests"])
+            assert {"cpu", "memory"} <= set(c["resources"]["limits"])

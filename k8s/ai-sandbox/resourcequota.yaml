@@ -1,0 +1,16 @@
+# Upper bound for everything in ai-sandbox, even if Open WebUI's Job permission is misused:
+# about 2 sandboxes at once (1Gi limit each), plus room for the library-install Job.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: sandbox-limits
+  namespace: ai-sandbox
+spec:
+  hard:
+    pods: "3"
+    count/jobs.batch: "5"
+    requests.cpu: "1"
+    requests.memory: 1Gi
+    limits.cpu: "4"
+    limits.memory: 2Gi
+    persistentvolumeclaims: "2"

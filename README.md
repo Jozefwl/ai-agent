@@ -21,7 +21,7 @@ Everything runs on your own nodes. Nothing is exposed outside the cluster.
 | Open WebUI | `k8s/ai` | Chat page, agent loop, built-in web search and page reading |
 | Sandbox tool | `tools/sandbox_tool.py` | `run_python` and `create_document`. Pasted into Open WebUI as a tool |
 | Sandbox runner | `tools/sandbox_runner.py` | Runs inside each Job. Mounted from ConfigMap `sandbox-helpers` |
-| Sandbox namespace | `k8s/ai-sandbox` | Pod Security `restricted`, internet-only egress, Python libraries volume |
+| Sandbox namespace | `k8s/ai-sandbox` | Pod Security `restricted`, internet-only egress, resource quota, Python libraries volume |
 
 ## Requirements
 
@@ -92,6 +92,17 @@ DEADLINE=20 bash scripts/smoke-sandbox.sh python "while True: pass"             
 ```
 
 If the `example.com` check fails, check DNS egress (the CoreDNS label) before going further.
+
+The three `must fail` lines are the important ones. If any of them succeeds, NetworkPolicies are not being enforced (for example, k3s started with `--disable-network-policy`) and the sandbox is not isolated.
+
+```bash
+# Ollama only answers Open WebUI's namespace:
+kubectl -n ai  exec deploy/open-webui -- curl -sS -m 5 http://ollama.llm.svc.cluster.local:11434   # "Ollama is running"
+kubectl run probe --rm -i --restart=Never -n default --image=curlimages/curl:8.11.1 -- \
+  curl -sS -m 5 http://ollama.llm.svc.cluster.local:11434                                         # must time out
+kubectl -n llm get pods                                                                             # still Ready
+kubectl describe resourcequota -n ai-sandbox sandbox-limits                                          # quota in place
+```
 
 ## Open WebUI setup (once, in the browser)
 

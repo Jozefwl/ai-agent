@@ -11,6 +11,7 @@ resources:
   - searxng-settings-configmap.yaml
   - searxng-deployment.yaml
   - searxng-service.yaml
+  - networkpolicy.yaml
 
 # Kept from the earlier llm-api install: Deployment selectors already contain
 # this label and selectors are immutable, so changing it would break `apply`.
