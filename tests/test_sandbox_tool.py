@@ -76,7 +76,10 @@ def test_manifest_container_locked_down():
 def test_manifest_mounts():
     pod = _manifest()["spec"]["template"]["spec"]
     mounts = {m["mountPath"]: m for m in pod["containers"][0]["volumeMounts"]}
-    assert mounts["/workspace"]["subPath"] == "chats/AB"
+    # no subPath: kubelet would create the subPath dir as root, unwritable for uid 1000
+    assert "subPath" not in mounts["/workspace"]
+    env = {e["name"]: e["value"] for e in pod["containers"][0]["env"]}
+    assert env["WORKSPACE_SUBDIR"] == "chats/AB"
     assert mounts["/pylibs"]["readOnly"] is True
     assert mounts["/helpers"]["readOnly"] is True
     vols = {v["name"]: v for v in pod["volumes"]}

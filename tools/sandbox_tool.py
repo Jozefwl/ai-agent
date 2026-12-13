@@ -92,7 +92,8 @@ def parse_sandbox_log(log: str) -> tuple[str, list[SandboxFile]]:
 
 
 def build_job_manifest(job_name: str, chat_id: str, env: dict[str, str], v: "Tools.Valves") -> dict:
-    base_env = {"PYTHONPATH": "/pylibs", "HOME": "/tmp", "MPLCONFIGDIR": "/tmp", "PYTHONUNBUFFERED": "1"}
+    base_env = {"PYTHONPATH": "/pylibs", "HOME": "/tmp", "MPLCONFIGDIR": "/tmp", "PYTHONUNBUFFERED": "1",
+                "WORKSPACE_SUBDIR": f"chats/{chat_id}"}
     all_env = {**base_env, **env}
     return {
         "apiVersion": "batch/v1",
@@ -124,7 +125,6 @@ def build_job_manifest(job_name: str, chat_id: str, env: dict[str, str], v: "Too
                         "name": "sandbox",
                         "image": v.image,
                         "command": ["python", "/helpers/sandbox_runner.py"],
-                        "workingDir": "/workspace",
                         "env": [{"name": k, "value": val} for k, val in all_env.items()],
                         "resources": {
                             "requests": {"cpu": "250m", "memory": "256Mi"},
@@ -136,7 +136,7 @@ def build_job_manifest(job_name: str, chat_id: str, env: dict[str, str], v: "Too
                             "readOnlyRootFilesystem": True,
                         },
                         "volumeMounts": [
-                            {"name": "workspace", "mountPath": "/workspace", "subPath": f"chats/{chat_id}"},
+                            {"name": "workspace", "mountPath": "/workspace"},
                             {"name": "pylibs", "mountPath": "/pylibs", "readOnly": True},
                             {"name": "helpers", "mountPath": "/helpers", "readOnly": True},
                             {"name": "tmp", "mountPath": "/tmp"},
@@ -216,7 +216,7 @@ Emitter = Optional[Callable[[dict], Awaitable[None]]]
 class Tools:
     class Valves(BaseModel):
         namespace: str = Field("ai-sandbox", description="Namespace where sandbox Jobs run")
-        image: str = Field("docker.io/library/python:3.12-slim-bookworm", description="Sandbox image")
+        image: str = Field("docker.io/library/python:3.12.16-slim-bookworm", description="Sandbox image")
         deadline_seconds: int = Field(300, description="Hard time limit per sandbox run")
         max_output_chars: int = Field(3000, description="Max output text returned to the model")
         max_runs_per_chat: int = Field(20, description="Sandbox runs allowed per chat")

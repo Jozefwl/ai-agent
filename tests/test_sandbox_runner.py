@@ -118,3 +118,16 @@ def test_long_base64_is_wrapped_at_76(tmp_path, capsys):
     assert len(lines) > 1
     assert all(len(line) <= 76 for line in lines)
     assert base64.b64decode("".join(lines)) == bytes(range(256)) * 4
+
+
+def test_workspace_from_env_uses_subdir(tmp_path):
+    assert sandbox_runner.workspace_from_env({"WORKSPACE_SUBDIR": "chats/AB"}, tmp_path) == tmp_path / "chats" / "AB"
+
+
+def test_workspace_from_env_default_is_root(tmp_path):
+    assert sandbox_runner.workspace_from_env({}, tmp_path) == tmp_path
+
+
+def test_workspace_from_env_rejects_escape(tmp_path):
+    with pytest.raises(ValueError):
+        sandbox_runner.workspace_from_env({"WORKSPACE_SUBDIR": "../etc"}, tmp_path)

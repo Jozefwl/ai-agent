@@ -3,9 +3,10 @@
 Env contract (set by tools/sandbox_tool.py):
   MODE=python    CODE=<script>
   MODE=document  MARKDOWN=<text> DOC_NAME=<name without extension> DOC_FORMAT=md|docx|pdf
+  WORKSPACE_SUBDIR        this chat's folder under /workspace, e.g. chats/<chat id>
   SANDBOX_MAX_EMIT_BYTES  optional, default 8 MiB
 
-Output: normal stdout/stderr text, then one block per new file in /workspace/out:
+Output: normal stdout/stderr text, then one block per new file in <workspace>/out:
   @@FILE@@ <name> <size>
   <base64, lines of at most 76 chars>
   @@END@@
@@ -76,6 +77,15 @@ def emit_files(out_dir: Path, since: float, max_bytes: int, write: Callable[[str
         write(f"@@FILE@@ {path.name} {len(data)}\n" + "\n".join(lines) + "\n@@END@@\n")
 
 
+def workspace_from_env(env: Mapping[str, str], root: Path) -> Path:
+    """The tool mounts the whole workspace volume and names this chat's folder in WORKSPACE_SUBDIR."""
+    sub = env.get("WORKSPACE_SUBDIR", "")
+    target = (root / sub).resolve()
+    if target != root.resolve() and root.resolve() not in target.parents:
+        raise ValueError(f"WORKSPACE_SUBDIR escapes the workspace: {sub!r}")
+    return root / sub if sub else root
+
+
 def main(env: Mapping[str, str], workspace: Path) -> int:
     # Filesystem mtimes can be coarser than time.time(); step back a little so
     # files written in the same instant still count as new.
@@ -109,4 +119,4 @@ def main(env: Mapping[str, str], workspace: Path) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(os.environ, Path("/workspace")))
+    sys.exit(main(os.environ, workspace_from_env(os.environ, Path("/workspace"))))
