@@ -1,0 +1,6 @@
+# Shell scripts and manifests run on Linux: keep LF even on Windows checkouts
+*.sh   text eol=lf
+*.py   text eol=lf
+*.yaml text eol=lf
+*.yml  text eol=lf
+*.ps1  text eol=crlf

@@ -1,0 +1,15 @@
+# Secrets never go in git (see SECRETS.md)
+*.secret.yaml
+*-secret.yaml
+!*-secret.example.yaml
+.env
+.vault-pass*
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# Agent scratch
+.superpowers/
