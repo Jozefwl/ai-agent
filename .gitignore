@@ -11,5 +11,6 @@ __pycache__/
 .pytest_cache/
 .venv/
 
-# Agent scratch
+# Agent scratch and local design notes (kept on disk, not in git)
 .superpowers/
+docs/superpowers/
