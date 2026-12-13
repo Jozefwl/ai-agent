@@ -1,0 +1,103 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: open-webui
+  namespace: ai
+  labels:
+    app.kubernetes.io/name: open-webui
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: open-webui
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: open-webui
+    spec:
+      serviceAccountName: open-webui
+      nodeSelector:
+        power: medium
+      containers:
+        - name: open-webui
+          # Check https://github.com/open-webui/open-webui/releases for newer stable tags.
+          image: ghcr.io/open-webui/open-webui:v0.13.4
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: OLLAMA_BASE_URL
+              value: "http://ollama.llm.svc.cluster.local:11434"
+            - name: ENABLE_OPENAI_API
+              value: "false"
+            # Settings come from here on every start, not from the database.
+            - name: ENABLE_PERSISTENT_CONFIG
+              value: "false"
+            # Open for the first (admin) account only; set to "false" right after.
+            - name: ENABLE_SIGNUP
+              value: "true"
+            - name: DEFAULT_USER_ROLE
+              value: "pending"
+            - name: WEBUI_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: open-webui-secret
+                  key: WEBUI_SECRET_KEY
+            # Web search via the private SearXNG; short results keep the context small.
+            - name: ENABLE_WEB_SEARCH
+              value: "true"
+            - name: WEB_SEARCH_ENGINE
+              value: "searxng"
+            - name: SEARXNG_QUERY_URL
+              value: "http://searxng.llm.svc.cluster.local:8080/search?q=<query>"
+            - name: WEB_SEARCH_RESULT_COUNT
+              value: "5"
+            - name: WEB_FETCH_MAX_CONTENT_LENGTH
+              value: "8000"
+            - name: BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL
+              value: "true"
+            # The Sandbox tool replaces the built-in code interpreter.
+            - name: ENABLE_CODE_INTERPRETER
+              value: "false"
+            # Skip extra model calls the slow GPU would have to make after every reply.
+            - name: ENABLE_TAGS_GENERATION
+              value: "false"
+            - name: ENABLE_FOLLOW_UP_GENERATION
+              value: "false"
+            - name: ENABLE_AUTOCOMPLETE_GENERATION
+              value: "false"
+            # Long agent runs: no 5-minute cut on model calls.
+            - name: AIOHTTP_CLIENT_TIMEOUT
+              value: "1800"
+          volumeMounts:
+            - name: data
+              mountPath: /app/backend/data
+          resources:
+            requests:
+              cpu: 250m
+              memory: 768Mi
+            limits:
+              memory: 3Gi
+          # First start downloads its embedding model; give it time.
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 30
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: open-webui-data

@@ -1,0 +1,29 @@
+# Python libraries installed once by pylibs-install, mounted read-only into every sandbox.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sandbox-pylibs
+  namespace: ai-sandbox
+  labels:
+    app.kubernetes.io/part-of: ai-agent
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 3Gi
+---
+# Per-chat working folders (chats/<chat id>), kept between runs of the same chat.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sandbox-workspace
+  namespace: ai-sandbox
+  labels:
+    app.kubernetes.io/part-of: ai-agent
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 10Gi

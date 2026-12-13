@@ -1,0 +1,58 @@
+# One-time install of the sandbox's Python libraries into the sandbox-pylibs volume.
+# Re-run after changing the list:  kubectl -n ai-sandbox delete job pylibs-install && kubectl apply -k .
+# Image must stay the same Python minor version as the tool's `image` valve.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: pylibs-install
+  namespace: ai-sandbox
+  labels:
+    app.kubernetes.io/part-of: ai-agent
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      nodeSelector:
+        power: medium
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: pip
+          image: docker.io/library/python:3.12.16-slim-bookworm
+          command: ["sh", "-c"]
+          args:
+            - pip install --no-cache-dir --upgrade --target /pylibs pypandoc_binary typst python-docx requests beautifulsoup4 pandas matplotlib && echo installed
+          env:
+            - name: HOME
+              value: /tmp
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "2"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: pylibs
+              mountPath: /pylibs
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: pylibs
+          persistentVolumeClaim:
+            claimName: sandbox-pylibs
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi

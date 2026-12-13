@@ -1,0 +1,79 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ollama
+  namespace: llm
+  labels:
+    app.kubernetes.io/name: ollama
+    app.kubernetes.io/component: inference
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ollama
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ollama
+        app.kubernetes.io/component: inference
+    spec:
+      nodeSelector:
+        power: high
+      containers:
+        - name: ollama
+          image: ollama/ollama:0.33.3
+          ports:
+            - name: http
+              containerPort: 11434
+          env:
+            - name: OLLAMA_HOST
+              value: "0.0.0.0:11434"
+            # Smaller KV cache = more context on a small GPU. q8_0 needs flash attention.
+            # If the model refuses to load, remove OLLAMA_KV_CACHE_TYPE first.
+            - name: OLLAMA_FLASH_ATTENTION
+              value: "1"
+            - name: OLLAMA_KV_CACHE_TYPE
+              value: "q8_0"
+            # Free the GPU after 5 idle minutes.
+            - name: OLLAMA_KEEP_ALIVE
+              value: "5m"
+            - name: OLLAMA_NUM_PARALLEL
+              value: "1"
+            - name: OLLAMA_MAX_LOADED_MODELS
+              value: "1"
+          volumeMounts:
+            - name: models
+              mountPath: /root/.ollama
+            - name: modelfile
+              mountPath: /modelfile
+              readOnly: true
+          resources:
+            requests:
+              nvidia.com/gpu: "1"
+              cpu: "500m"
+              memory: 3Gi
+            limits:
+              nvidia.com/gpu: "1"
+              # Headroom for layers spilling to CPU RAM.
+              memory: 8Gi
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 30
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: ollama-models
+        - name: modelfile
+          configMap:
+            name: ollama-modelfile

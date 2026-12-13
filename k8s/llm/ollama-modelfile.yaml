@@ -1,0 +1,26 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ollama-modelfile
+  namespace: llm
+  labels:
+    app.kubernetes.io/name: ollama
+    app.kubernetes.io/component: config
+data:
+  # Alias used by Open WebUI. Create/refresh it after pulling the base model:
+  #   kubectl -n llm exec deploy/ollama -- ollama create agent -f /modelfile/Modelfile
+  #
+  # Sized for a 4 GB GPU: text-only Q4_K_M (~2.7 GB) leaves room for the KV cache
+  # (q8_0, flash attention). Fallback if tool calls fail: FROM qwen3.5:4b (3.4 GB).
+  # Sampling: Qwen's recommended non-thinking settings.
+  #
+  # Context rule: keep 16384 while generation stays >= 3 tok/s, even if
+  # `ollama ps` shows a CPU/GPU split; otherwise drop to 12288, then 8192.
+  # Measured: (fill in after first deploy - tok/s, PROCESSOR column)
+  Modelfile: |
+    FROM hf.co/unsloth/Qwen3.5-4B-GGUF:Q4_K_M
+    PARAMETER num_ctx 16384
+    PARAMETER temperature 0.7
+    PARAMETER top_p 0.8
+    PARAMETER top_k 20
+    PARAMETER presence_penalty 1.5

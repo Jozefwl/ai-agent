@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Model host: Ollama on the GPU node, SearXNG next to the agent.
+resources:
+  - namespace.yaml
+  - ollama-pvc.yaml
+  - ollama-modelfile.yaml
+  - ollama-deployment.yaml
+  - ollama-service.yaml
+  - searxng-settings-configmap.yaml
+  - searxng-deployment.yaml
+  - searxng-service.yaml
+
+# Kept from the earlier llm-api install: Deployment selectors already contain
+# this label and selectors are immutable, so changing it would break `apply`.
+commonLabels:
+  app.kubernetes.io/part-of: llm-api
