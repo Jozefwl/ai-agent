@@ -151,6 +151,27 @@ kubectl auth can-i create jobs -n ai         --as=system:serviceaccount:ai:open-
 kubectl auth can-i get secrets -n ai-sandbox --as=system:serviceaccount:ai:open-webui   # no
 ```
 
+## LAN access (optional)
+
+By default nothing is exposed and you use port-forward. To open the chat from other devices on your LAN through k3s's built-in Traefik (HTTPS only):
+
+```bash
+bash scripts/expose.sh ai.mydomain.local     # or: powershell -ExecutionPolicy Bypass -File scripts\expose.ps1 ai.mydomain.local
+kubectl -n ai delete ingress open-webui      # to remove it again
+```
+
+The script prints the address to use. Then make the name resolve on each device:
+
+- **Windows:** add `<address>  ai.mydomain.local` to `C:\Windows\System32\drivers\etc\hosts` (edit as administrator).
+- **Linux/macOS:** add the same line to `/etc/hosts`.
+- **Router DNS:** if your router supports local DNS entries, one entry covers every device, phones included.
+
+Notes:
+
+- **`.local` names:** Apple devices and Android resolve these through multicast DNS, not your router, so on phones a `.local` name usually only works via a hosts file. A name like `ai.mydomain.lan` or `ai.home.arpa` in router DNS avoids that.
+- **Certificate warning:** Traefik's built-in certificate is self-signed, so each browser warns once.
+- **Who can get in:** the Open WebUI login is now the only gate. Keep sign-ups closed, and never forward port 443 from your router to this.
+
 ## Acceptance checks
 
 | # | Prompt to Research Agent | Expected |
@@ -167,7 +188,7 @@ For check 3, record the wall-clock time and the number of tool calls. If the age
 
 | What | Command |
 |---|---|
-| Open the chat | `kubectl -n ai port-forward svc/open-webui 8080:8080` |
+| Open the chat | `kubectl -n ai port-forward svc/open-webui 8080:8080`, or `https://<your host>` after `scripts/expose.sh` |
 | Is the model loaded / on GPU? | `kubectl -n llm exec deploy/ollama -- ollama ps` |
 | Running sandboxes | `kubectl -n ai-sandbox get jobs,pods` |
 | Tool errors | `kubectl -n ai logs deploy/open-webui \| grep -i sandbox` |

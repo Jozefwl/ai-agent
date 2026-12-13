@@ -342,3 +342,57 @@ esac
     # some network plugins check policy before the Service address is translated
     assert np["spec"]["egress"][1] == {"to": [{"ipBlock": {"cidr": "10.43.0.1/32"}}],
                                        "ports": [{"protocol": "TCP", "port": 443}]}
+
+
+# ---------- optional LAN access (scripts/expose.sh) ----------
+
+def _run_expose(tmp_path, *args):
+    import os
+    import subprocess
+
+    stub = tmp_path / "kubectl"
+    applied = tmp_path / "applied.yaml"
+    stub.write_text(f"""#!/usr/bin/env bash
+case "$*" in
+  *"get ingressclass traefik"*) exit 0;;
+  *"apply -f -"*) cat > {applied}; echo "ingress.networking.k8s.io/open-webui configured";;
+  *"get service traefik"*) echo "192.0.2.20";;
+  *) exit 1;;
+esac
+""")
+    stub.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    out = subprocess.run(["bash", str(ROOT / "scripts" / "expose.sh"), *args],
+                         env=env, capture_output=True, text=True)
+    return out, applied
+
+
+def test_expose_creates_https_only_ingress(tmp_path):
+    out, applied = _run_expose(tmp_path, "ai.example.local")
+    assert out.returncode == 0, out.stderr
+    ing = yaml.safe_load(applied.read_text())
+    assert ing["kind"] == "Ingress"
+    assert ing["metadata"]["name"] == "open-webui"
+    assert ing["metadata"]["namespace"] == "ai"
+    ann = ing["metadata"]["annotations"]
+    assert ann["traefik.ingress.kubernetes.io/router.entrypoints"] == "websecure"
+    assert ann["traefik.ingress.kubernetes.io/router.tls"] == "true"
+    assert ing["spec"]["ingressClassName"] == "traefik"
+    rule = ing["spec"]["rules"][0]
+    assert rule["host"] == "ai.example.local"
+    backend = rule["http"]["paths"][0]["backend"]["service"]
+    assert backend == {"name": "open-webui", "port": {"number": 8080}}
+    assert "192.0.2.20" in out.stdout  # tells you which IP to point the name at
+
+
+def test_expose_rejects_bad_hostname(tmp_path):
+    for bad in ("", "ai example", "ai.example.local; rm -rf /", "-ai.local"):
+        out, applied = _run_expose(tmp_path, bad)
+        assert out.returncode != 0, bad
+        assert not applied.exists()
+
+
+def test_repo_itself_has_no_ingress():
+    # LAN exposure is opt-in via the script; `kubectl apply -k .` alone never exposes anything.
+    for f, d in ALL:
+        assert d["kind"] != "Ingress", f.name
