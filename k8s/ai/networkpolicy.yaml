@@ -1,0 +1,48 @@
+# Open WebUI fetches web pages chosen by the model (fetch_url), so a malicious page
+# could ask it to fetch internal addresses. Open WebUI has its own guard against that;
+# this rule is the second layer: from the ai namespace only DNS, Ollama/SearXNG and
+# the public internet are reachable. The LAN, nodes, router and other pods are not.
+#
+# The Kubernetes API (needed to start sandbox Jobs) is allowed by a separate policy,
+# open-webui-apiserver, created by scripts/allow-apiserver.sh from the live cluster
+# so that no cluster addresses are stored in this repo. Policies add up.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: open-webui-egress
+  namespace: ai
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: llm
+      ports:
+        - protocol: TCP
+          port: 11434
+        - protocol: TCP
+          port: 8080
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+              - 100.64.0.0/10

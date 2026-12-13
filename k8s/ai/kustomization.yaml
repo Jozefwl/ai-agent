@@ -9,3 +9,4 @@ resources:
   - open-webui-pvc.yaml
   - open-webui-deployment.yaml
   - open-webui-service.yaml
+  - networkpolicy.yaml

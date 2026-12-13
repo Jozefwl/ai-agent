@@ -18,7 +18,7 @@ Everything runs on your own nodes. Nothing is exposed outside the cluster.
 |---|---|---|
 | Ollama + model alias `agent` | `k8s/llm` | Model on the GPU node; unloads from the GPU after 5 idle minutes |
 | SearXNG | `k8s/llm` | Private metasearch for `search_web` |
-| Open WebUI | `k8s/ai` | Chat page, agent loop, built-in web search and page reading |
+| Open WebUI | `k8s/ai` | Chat page, agent loop, built-in web search and page reading; egress locked to DNS, `llm` and the public internet |
 | Sandbox tool | `tools/sandbox_tool.py` | `run_python` and `create_document`. Pasted into Open WebUI as a tool |
 | Sandbox runner | `tools/sandbox_runner.py` | Runs inside each Job. Mounted from ConfigMap `sandbox-helpers` |
 | Sandbox namespace | `k8s/ai-sandbox` | Pod Security `restricted`, internet-only egress, resource quota, Python libraries volume |
@@ -49,7 +49,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\create-secrets.ps1  # if runn
 kubectl kustomize . | less
 kubectl apply -k .
 
-# 3. wait for the pods and the one-time library install
+# 3. let Open WebUI reach the Kubernetes API through its network lock (reads the
+#    API server address from the cluster; re-run if that address ever changes)
+bash scripts/allow-apiserver.sh         # or: powershell -ExecutionPolicy Bypass -File scripts\allow-apiserver.ps1
+
+# 4. wait for the pods and the one-time library install
 kubectl -n llm rollout status deploy/ollama deploy/searxng
 kubectl -n ai-sandbox wait --for=condition=complete job/pylibs-install --timeout=15m
 kubectl -n ai rollout status deploy/open-webui --timeout=15m
@@ -97,12 +101,24 @@ The three `must fail` lines are the important ones. If any of them succeeds, Net
 
 ```bash
 # Ollama only answers Open WebUI's namespace:
-kubectl -n ai  exec deploy/open-webui -- curl -sS -m 5 http://ollama.llm.svc.cluster.local:11434   # "Ollama is running"
+kubectl -n ai  exec deploy/open-webui -- python3 -c "import urllib.request as u; print(u.urlopen('http://ollama.llm.svc.cluster.local:11434', timeout=5).read())"   # b'Ollama is running'
 kubectl run probe --rm -i --restart=Never -n default --image=curlimages/curl:8.11.1 -- \
   curl -sS -m 5 http://ollama.llm.svc.cluster.local:11434                                         # must time out
 kubectl -n llm get pods                                                                             # still Ready
 kubectl describe resourcequota -n ai-sandbox sandbox-limits                                          # quota in place
 ```
+
+Open WebUI's own network lock (what a malicious page could make `fetch_url` reach):
+
+```bash
+F='import sys,urllib.request as u; print(u.urlopen(sys.argv[1], timeout=5).status)'
+kubectl -n ai exec deploy/open-webui -- python3 -c "$F" https://example.com            # 200
+kubectl -n ai exec deploy/open-webui -- python3 -c "$F" http://192.168.0.1             # must time out (LAN/router)
+kubectl -n ai exec deploy/open-webui -- python3 -c "$F" http://searxng.llm.svc.cluster.local:8080/   # 200
+kubectl get networkpolicy -n ai                                                         # open-webui-egress, open-webui-apiserver
+```
+
+Starting a sandbox from the chat (acceptance check 2) proves the API-server rule works. If that check says `Sandbox error: ... timeout`, re-run `scripts/allow-apiserver.sh`.
 
 ## Open WebUI setup (once, in the browser)
 
@@ -122,6 +138,7 @@ kubectl -n ai port-forward svc/open-webui 8080:8080      # then open http://loca
    - System prompt: the contents of `tools/system_prompt.md`.
    - Tools: **Sandbox**.
    - Builtin Tools: only **Web Search** and **Time & Calculation** on. Every other category is off, because each one costs prompt tokens on every message.
+     **Tool Creation and Model Creation must be off.** With them a malicious web page could get the model to install its own Python tool, which would run inside Open WebUI instead of the sandbox.
    - Advanced Params: Function Calling **Native**, Think **off**. Leave context and sampling empty, because the Modelfile sets them.
 6. **Hide the base model.** In Admin → Settings → Models, hide `agent:latest` so only Research Agent is offered.
 7. **Check the prompt size.** Send "hi", then run `kubectl -n llm logs deploy/ollama --since=2m | grep -iE "prompt|n_tokens|input"`. The prompt should be under about 3000 tokens.
